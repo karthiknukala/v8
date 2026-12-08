@@ -3175,6 +3175,42 @@ void InstructionSelector::EmitPrepareArguments(
     OpIndex node) {
   Arm64OperandGenerator g(this);
 
+#if V8_TARGET_CHERI
+  if (call_descriptor->IsCFunctionCall()) {
+    // AAPCS64-cap uses byte offsets and representation-specific stores rather
+    // than generic pointer-sized gap moves. Emit one store per spilled argument,
+    // with 8-byte slots rounded to 16-byte stack alignment; register-only calls
+    // pay no memory-argument or C9 setup cost. The MAL/C9 setup is performed only
+    // when there are memory arguments.
+    int claim_count = 0;
+    if (call_descriptor->GPParameterCount() > kRegisterPassedArguments) {
+      claim_count +=
+          RoundUp<int>(static_cast<int>(call_descriptor->GPParameterCount()) -
+                           kRegisterPassedArguments,
+                       2);
+    }
+    if (call_descriptor->FPParameterCount() > kFPRegisterPassedArguments) {
+      claim_count +=
+          RoundUp<int>(static_cast<int>(call_descriptor->FPParameterCount()) -
+                           kFPRegisterPassedArguments,
+                       2);
+    }
+    DCHECK_EQ(claim_count % 2, 0);
+    if (claim_count > 0) {
+      Emit(kArm64Claim, g.NoOutput(), g.TempImmediate(claim_count));
+    }
+    for (size_t slot = 0; slot < arguments->size(); ++slot) {
+      PushParameter argument = (*arguments)[slot];
+      if (!argument.node.valid()) continue;
+      Emit(kArm64PokeCArgument, g.NoOutput(), g.UseRegister(argument.node),
+           g.TempImmediate(static_cast<int>(slot * 8)),
+           g.TempImmediate(
+               static_cast<int>(argument.location.GetType().representation())));
+    }
+    return;
+  }
+#endif  // V8_TARGET_CHERI
+
   // `arguments` includes alignment "holes". This means that slots bigger than
   // kSystemPointerSize, e.g. Simd128, will span across multiple arguments.
   int claim_count = static_cast<int>(arguments->size());
@@ -4223,7 +4259,17 @@ void InstructionSelector::VisitWordCompareZero(OpIndex user, OpIndex value,
         if (const OverflowCheckedBinopOp* binop =
                 TryCast<OverflowCheckedBinopOp>(node);
             binop && CanDoBranchIfOverflowFusion(node)) {
+#if V8_TARGET_CHERI
+          // Purecap Smis use Capability64 as their representation, but their
+          // integer payload is 64 bits wide (Smi values live in the upper
+          // 32 bits). Using the 32-bit add/sub here would zero the upper half
+          // of the incremented Smi.
+          const bool is64 =
+              binop->rep == any_of(WordRepresentation::Word64(),
+                                   WordRepresentation::Capability64());
+#else
           const bool is64 = binop->rep == WordRepresentation::Word64();
+#endif
           switch (binop->kind) {
             case OverflowCheckedBinopOp::Kind::kSignedAdd:
               cont->OverwriteAndNegateIfEqual(kOverflow);
@@ -4740,6 +4786,9 @@ void InstructionSelector::VisitWord64AtomicExchange(OpIndex node) {
 }
 
 void InstructionSelector::VisitTaggedAtomicExchange(OpIndex node) {
+  if (V8_CHERI_PURECAP_BOOL && !COMPRESS_POINTERS_BOOL) {
+    return VisitCapabilityAtomicExchange(node);
+  }
   const AtomicRMWOp& atomic_op = Cast<AtomicRMWOp>(node);
   AtomicWidth width =
       COMPRESS_POINTERS_BOOL ? AtomicWidth::kWord32 : AtomicWidth::kWord64;
@@ -4802,6 +4851,9 @@ void InstructionSelector::VisitWord64AtomicCompareExchange(OpIndex node) {
 }
 
 void InstructionSelector::VisitTaggedAtomicCompareExchange(OpIndex node) {
+  if (V8_CHERI_PURECAP_BOOL && !COMPRESS_POINTERS_BOOL) {
+    return VisitCapabilityAtomicCompareExchange(node);
+  }
   const AtomicRMWOp& atomic_op = Cast<AtomicRMWOp>(node);
   AtomicWidth width =
       COMPRESS_POINTERS_BOOL ? AtomicWidth::kWord32 : AtomicWidth::kWord64;

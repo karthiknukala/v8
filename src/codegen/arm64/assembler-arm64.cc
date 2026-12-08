@@ -249,7 +249,7 @@ bool RelocInfo::IsCodedSpecially() {
   // specially coded on ARM64 means that it is an immediate branch.
   Instruction* instr = reinterpret_cast<Instruction*>(pc_);
 #if V8_TARGET_CHERI
-  if (instr->IsLdrLiteralC()) {
+  if (instr->IsLdrLiteralC() || instr->IsLdrLiteralX()) {
 #else
   if (instr->IsLdrLiteralX()) {
 #endif
@@ -279,16 +279,15 @@ uint32_t RelocInfo::wasm_call_tag() const {
   DCHECK(rmode_ == WASM_CALL || rmode_ == WASM_STUB_CALL);
   Instruction* instr = reinterpret_cast<Instruction*>(pc_);
 #if V8_TARGET_CHERI
-  if (instr->IsLdrLiteralC()) {
+  if (instr->IsLdrLiteralC() || instr->IsLdrLiteralX()) {
 #else
   if (instr->IsLdrLiteralX()) {
 #endif
-    return static_cast<uint32_t>(
-        Memory<Address>(Assembler::target_pointer_address_at(pc_)));
-  } else {
-    DCHECK(instr->IsBranchAndLink() || instr->IsUnconditionalBranch());
-    return static_cast<uint32_t>(instr->ImmPCOffset() / kInstrSize);
+    return ReadUnalignedValue<uint32_t>(
+        Assembler::target_pointer_address_at(pc_));
   }
+  DCHECK(instr->IsBranchAndLink() || instr->IsUnconditionalBranch());
+  return static_cast<uint32_t>(instr->ImmPCOffset() / kInstrSize);
 }
 
 bool AreAliased(const CPURegister& reg1, const CPURegister& reg2,
@@ -1008,11 +1007,20 @@ void Assembler::adr(const Register& rd, Label* label) {
 void Assembler::nop(NopMarkerTypes n) {
   DCHECK((FIRST_NOP_MARKER <= n) && (n <= LAST_NOP_MARKER));
 #if V8_TARGET_CHERI
+<<<<<<< HEAD
   // An integer self-move clears the tag of the corresponding capability.
   capmov(Register::CRegFromCode(n), Register::CRegFromCode(n));
 #else
   mov(Register::XRegFromCode(n), Register::XRegFromCode(n));
 #endif
+=======
+  // Copy the whole capability register, otherwise the capability in c<n> is
+  // invalidated.
+  capmov(Register::CRegFromCode(n), Register::CRegFromCode(n));
+#else
+  mov(Register::XRegFromCode(n), Register::XRegFromCode(n));
+#endif  // V8_TARGET_CHERI
+>>>>>>> ctsrd-v8/14.5.201.17_cheri
 }
 
 void Assembler::add(const Register& rd, const Register& rn,
@@ -1836,7 +1844,8 @@ void Assembler::ldr_pcrel(const CPURegister& rt, int imm19) {
   // constant pool. It should not be emitted.
   DCHECK(!rt.IsZero());
 #if V8_TARGET_CHERI
-  DCHECK(!rt.IsX());
+  // X-register literal loads are valid here: they are used for integer-valued
+  // relocations such as wasm call targets (see target_address_at()).
   // On CHERI systems, when we load a pcrel literal into a capability register,
   // we are actually dealing with an imm17 rather than an imm19.
   if (rt.IsC())

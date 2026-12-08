@@ -241,6 +241,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   // We should not use near calls or jumps for calls to external references,
   // since the code spaces are not guaranteed to be close to each other.
   bool CanUseNearCallOrJump(RelocInfo::Mode rmode) {
+#if V8_TARGET_CHERI
+    // Wasm calls are direct (near) calls on this target; their targets are
+    // jump-table entries within the same code space.
+    if (RelocInfo::IsWasmCall(rmode)) return true;
+#endif
     return rmode != RelocInfo::EXTERNAL_REFERENCE;
   }
 
@@ -1176,7 +1181,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void LoadFromConstantsTable(Register destination, int constant_index) final;
 #if V8_TARGET_CHERI
-  void PrepareMemoryArguments() final;
+  void PrepareMemoryArguments(int memory_argument_bytes) final;
 #endif
   void LoadRootRegisterOffset(Register destination, ScaledInt offset) final;
   void LoadRootRelative(Register destination, int32_t offset) final;
@@ -1269,16 +1274,16 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   int CallCFunction(
       ExternalReference function, int num_reg_arguments,
       SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes,
-      Label* return_location = nullptr);
+      Label* return_location = nullptr, int memory_argument_bytes = 0);
   int CallCFunction(
       ExternalReference function, int num_reg_arguments,
       int num_double_arguments,
       SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes,
-      Label* return_location = nullptr);
+      Label* return_location = nullptr, int memory_argument_bytes = 0);
   int CallCFunction(
       Register function, int num_reg_arguments, int num_double_arguments,
       SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes,
-      Label* return_location = nullptr);
+      Label* return_location = nullptr, int memory_argument_bytes = 0);
 
   // Performs a truncating conversion of a floating point number as used by
   // the JS bitwise operations. See ECMA-262 9.5: ToInt32.
@@ -2713,11 +2718,7 @@ class V8_NODISCARD UseScratchRegisterScope {
   V8_EXPORT_PRIVATE ~UseScratchRegisterScope() {
     available_->set_bits(old_available_);
     availablefp_->set_bits(old_availablefp_);
-    // TODO(cheri): Be smarter about this, this is a nasty workaround.
-    CPURegister reg = NoCPUReg;
-    while ((reg = pushed_.PopLowestIndex()) != NoCPUReg) {
-      masm_->Pop(reg);
-    }
+    if (!pushed_.IsEmpty()) PopPushedRegisters();
   }
 
   // Take a register from the appropriate temps list. It will be returned
@@ -2797,6 +2798,10 @@ class V8_NODISCARD UseScratchRegisterScope {
   }
 
  private:
+  // This is out of line because it calls MacroAssembler::Pop<>,
+  // which is only defined in macro-assembler-arm64-inl.h.
+  V8_EXPORT_PRIVATE void PopPushedRegisters();
+
   V8_EXPORT_PRIVATE static CPURegister AcquireNextAvailable(
       CPURegList* available) {
     CHECK(!available->IsEmpty());
