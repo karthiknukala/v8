@@ -1007,20 +1007,12 @@ void Assembler::adr(const Register& rd, Label* label) {
 void Assembler::nop(NopMarkerTypes n) {
   DCHECK((FIRST_NOP_MARKER <= n) && (n <= LAST_NOP_MARKER));
 #if V8_TARGET_CHERI
-<<<<<<< HEAD
-  // An integer self-move clears the tag of the corresponding capability.
-  capmov(Register::CRegFromCode(n), Register::CRegFromCode(n));
-#else
-  mov(Register::XRegFromCode(n), Register::XRegFromCode(n));
-#endif
-=======
   // Copy the whole capability register, otherwise the capability in c<n> is
   // invalidated.
   capmov(Register::CRegFromCode(n), Register::CRegFromCode(n));
 #else
   mov(Register::XRegFromCode(n), Register::XRegFromCode(n));
 #endif  // V8_TARGET_CHERI
->>>>>>> ctsrd-v8/14.5.201.17_cheri
 }
 
 void Assembler::add(const Register& rd, const Register& rn,
